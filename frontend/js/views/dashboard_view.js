@@ -13,6 +13,7 @@ window.DashboardView = {
     <div class="panel">
       <h3>产品骨架</h3>
       <p class="meta">量化纸面台按永续标的与策略簿下单撮合，资金费率与标记价同源入账，结算封批与强平队列互锁。</p>
+      <p class="meta">限价越价拒成：限价买单成交价不得高于限价，卖单不得低于限价；越价整笔拒写，正式成交零增，拒成在审计册可见。</p>
     </div>
   </div>`,
   computed: {
@@ -22,7 +23,8 @@ window.DashboardView = {
         { label: "活跃标的", value: s.instruments ?? "-" },
         { label: "活跃策略簿", value: s.active_sleeves ?? "-" },
         { label: "未完成委托", value: s.open_tickets ?? "-" },
-        { label: "成交笔数", value: s.fills ?? "-" },
+        { label: "成交笔数（合法）", value: s.fills ?? "-" },
+        { label: "隔离成交", value: s.quarantined_fills ?? "-" },
         { label: "强平排队", value: s.queued_liquidations ?? "-" },
         { label: "草稿费率", value: s.draft_funding ?? "-" },
         { label: "锁定结算", value: s.locked_settle_batches ?? "-" },

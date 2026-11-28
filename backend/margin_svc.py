@@ -146,9 +146,25 @@ def execute_liq(lid: int, user=Depends(require_roles("admin", "trader"))):
             n = conn.execute("SELECT COUNT(*) c FROM fills").fetchone()["c"] + 1
             fcode = f"FIL-{n:05d}"
             conn.execute(
-                "INSERT INTO fills(code,ticket_id,sleeve_id,instrument_id,side,price,qty,fee,source,created_at,note)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (fcode, None, item["sleeve_id"], item["instrument_id"], side, px, qty, 0, "liquidation", now, item["code"]),
+                "INSERT INTO fills(code,ticket_id,sleeve_id,instrument_id,side,price,qty,fee,"
+                "source,limit_price,limit_respected,quarantined,created_at,note)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    fcode,
+                    None,
+                    item["sleeve_id"],
+                    item["instrument_id"],
+                    side,
+                    px,
+                    qty,
+                    0,
+                    "liquidation",
+                    None,
+                    1,
+                    0,
+                    now,
+                    item["code"],
+                ),
             )
             new_qty, new_avg, realized = apply_fill_to_position(pos["qty"], pos["avg_entry"], side, qty, px)
             conn.execute(

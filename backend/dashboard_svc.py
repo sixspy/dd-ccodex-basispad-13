@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from auth import current_user
-from db import connect
+from db import connect, legal_fill_sql
 from policies import unrealized_pnl
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -18,7 +18,11 @@ def summary(user=Depends(current_user)):
         open_tickets = conn.execute(
             "SELECT COUNT(*) c FROM tickets WHERE status IN ('open','partial')"
         ).fetchone()["c"]
-        fills = conn.execute("SELECT COUNT(*) c FROM fills").fetchone()["c"]
+        legal = legal_fill_sql()
+        fills = conn.execute(f"SELECT COUNT(*) c FROM fills WHERE {legal}").fetchone()["c"]
+        quarantined_fills = conn.execute(
+            f"SELECT COUNT(*) c FROM fills WHERE NOT {legal}"
+        ).fetchone()["c"]
         queued_liq = conn.execute(
             "SELECT COUNT(*) c FROM liquidation_queue WHERE status='queued'"
         ).fetchone()["c"]
@@ -44,6 +48,7 @@ def summary(user=Depends(current_user)):
             "active_sleeves": sleeves,
             "open_tickets": open_tickets,
             "fills": fills,
+            "quarantined_fills": quarantined_fills,
             "queued_liquidations": queued_liq,
             "draft_funding": draft_funding,
             "locked_settle_batches": locked_settle,

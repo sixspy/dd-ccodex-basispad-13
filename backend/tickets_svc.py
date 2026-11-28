@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from auth import current_user, require_roles
-from db import audit, connect, row_to_dict
+from db import audit, connect, legal_fill_sql, row_to_dict
 from models import ORDER_TYPES, SIDES, TICKET_STATUSES
-from policies import assert_writable_role, notional, round_px, round_qty
+from policies import aligned_to_tick, assert_writable_role, notional, round_px, round_qty
 
 router = APIRouter(prefix="/api/tickets", tags=["tickets"])
 
@@ -47,8 +47,20 @@ def get_ticket(tid: int, user=Depends(current_user)):
         row = conn.execute("SELECT * FROM tickets WHERE id=?", (tid,)).fetchone()
         if not row:
             raise HTTPException(404, "委托不存在")
-        fills = [dict(r) for r in conn.execute("SELECT * FROM fills WHERE ticket_id=?", (tid,)).fetchall()]
-        return {**dict(row), "fills": fills}
+        fills = [
+            dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM fills WHERE ticket_id=? AND {legal_fill_sql()} ORDER BY id", (tid,)
+            ).fetchall()
+        ]
+        quarantined = [
+            dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM fills WHERE ticket_id=? AND NOT {legal_fill_sql()} ORDER BY id",
+                (tid,),
+            ).fetchall()
+        ]
+        return {**dict(row), "fills": fills, "quarantined_fills": quarantined}
 
 
 @router.post("")
@@ -76,6 +88,12 @@ def create_ticket(body: TicketBody, user=Depends(require_roles("admin", "trader"
         if body.order_type != "market":
             if price is None:
                 raise HTTPException(400, "限价单须给 price")
+            if not aligned_to_tick(price, inst["tick_size"]):
+                raise HTTPException(
+                    400,
+                    f"限价须对齐 tick_size={inst['tick_size']}，收到 {price}；"
+                    "拒绝在入库时静默改价",
+                )
             price = round_px(price, inst["tick_size"])
         mark = conn.execute(
             "SELECT mark FROM mark_prices WHERE instrument_id=?", (body.instrument_id,)

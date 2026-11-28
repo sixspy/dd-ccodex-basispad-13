@@ -21,12 +21,44 @@ PRODUCT_META = {
     "sub": SUB_DIRECTION,
 }
 
+# 影子/草案来源：永远不得出现在正式成交回报里
+SHADOW_SOURCES = ("shadow", "shadow_fill", "shadow_draft")
+
+
+def effective_limit_sql(prefix: str = "") -> str:
+    """限价快照：行内没有则回查同一委托，保证「限价与成交价同票联查」。"""
+    p = prefix
+    return (
+        f"COALESCE({p}limit_price,(SELECT t.price FROM tickets t"
+        f" WHERE t.id={p}ticket_id AND t.order_type IN ('limit','post_only')))"
+    )
+
+
+def legal_fill_sql(prefix: str = "") -> str:
+    """正式成交的唯一合法判定：未隔离、非影子来源、且未越限价。
+
+    所有读边（成交回报/委托详情/总览）共用这一条，避免某条路径假绿。
+    """
+    p = prefix
+    lim = effective_limit_sql(p)
+    return (
+        f"({p}quarantined=0"
+        " AND " + p + "source NOT IN ('shadow','shadow_fill','shadow_draft')"
+        f" AND NOT ({lim} IS NOT NULL AND ("
+        f"({p}side='buy' AND {p}price > {lim} + 1e-9)"
+        f" OR ({p}side='sell' AND {p}price < {lim} - 1e-9))))"
+    )
+
+
+LEGAL_FILL_SQL = legal_fill_sql()
+
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
     return conn
 
 
@@ -83,6 +115,10 @@ CREATE TABLE IF NOT EXISTS fills(
   qty REAL NOT NULL,
   fee REAL NOT NULL DEFAULT 0,
   source TEXT NOT NULL,
+  limit_price REAL,
+  limit_respected INTEGER NOT NULL DEFAULT 1,
+  quarantined INTEGER NOT NULL DEFAULT 0,
+  quarantine_reason TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL,
   note TEXT NOT NULL DEFAULT ''
 );
@@ -240,6 +276,22 @@ CREATE TABLE IF NOT EXISTS sessions(
   role TEXT NOT NULL,
   created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS write_guards(
+  resource TEXT PRIMARY KEY,
+  holder TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'held',
+  created_at REAL NOT NULL,
+  released_at REAL
+);
+CREATE TABLE IF NOT EXISTS daily_notes(
+  day TEXT PRIMARY KEY,
+  note TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  locked INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL,
+  locked_at REAL
+);
 """
 
 
@@ -323,9 +375,17 @@ def _seed(conn: sqlite3.Connection) -> None:
             ),
         )
     for row in _load_json("fills.json"):
+        limit_price = None
+        if row.get("ticket_id"):
+            tk = conn.execute(
+                "SELECT price, order_type FROM tickets WHERE id=?", (row["ticket_id"],)
+            ).fetchone()
+            if tk and tk["order_type"] == "limit":
+                limit_price = tk["price"]
         conn.execute(
-            "INSERT INTO fills(code,ticket_id,sleeve_id,instrument_id,side,price,qty,fee,source,created_at,note)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO fills(code,ticket_id,sleeve_id,instrument_id,side,price,qty,fee,source,"
+            "limit_price,limit_respected,created_at,note)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 row["code"],
                 row.get("ticket_id"),
@@ -336,6 +396,8 @@ def _seed(conn: sqlite3.Connection) -> None:
                 row["qty"],
                 row.get("fee", 0),
                 row["source"],
+                limit_price,
+                1,
                 row.get("created_at", now),
                 row.get("note", ""),
             ),
@@ -519,10 +581,50 @@ def _seed(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _quarantine_breaches(conn: sqlite3.Connection) -> None:
+    """把越价成交标记为隔离（保留原行，可审计），不静默改写价格。"""
+    conn.execute(
+        "UPDATE fills SET limit_price=(SELECT t.price FROM tickets t WHERE t.id=fills.ticket_id)"
+        " WHERE limit_price IS NULL AND ticket_id IS NOT NULL"
+        " AND (SELECT t.order_type FROM tickets t WHERE t.id=fills.ticket_id)='limit'"
+    )
+    rows = conn.execute(
+        "SELECT f.id FROM fills f WHERE f.limit_price IS NOT NULL AND f.quarantined=0"
+        " AND ((f.side='buy' AND f.price > f.limit_price + 1e-9)"
+        "   OR (f.side='sell' AND f.price < f.limit_price - 1e-9))"
+    ).fetchall()
+    for r in rows:
+        conn.execute(
+            "UPDATE fills SET quarantined=1, limit_respected=0,"
+            " quarantine_reason=COALESCE(NULLIF(quarantine_reason,''), '历史越价成交：成交价越过限价，已隔离')"
+            " WHERE id=?",
+            (r["id"],),
+        )
+    conn.commit()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """老库补列，并隔离 basispad-13 修复前写入的越价正式成交。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(fills)").fetchall()}
+    for name, ddl in (
+        ("limit_price", "ALTER TABLE fills ADD COLUMN limit_price REAL"),
+        ("limit_respected", "ALTER TABLE fills ADD COLUMN limit_respected INTEGER NOT NULL DEFAULT 1"),
+        ("quarantined", "ALTER TABLE fills ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 0"),
+        ("quarantine_reason", "ALTER TABLE fills ADD COLUMN quarantine_reason TEXT NOT NULL DEFAULT ''"),
+    ):
+        if name not in cols:
+            conn.execute(ddl)
+    conn.commit()
+    _quarantine_breaches(conn)
+
+
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         _seed(conn)
+        # 种子若带历史越价行，同样隔离
+        _quarantine_breaches(conn)
 
 
 def audit(conn: sqlite3.Connection, actor: str, action: str, entity: str, entity_id, detail: str) -> None:

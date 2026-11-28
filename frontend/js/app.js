@@ -16,6 +16,7 @@ createApp({
     const sleeves = ref([]);
     const tickets = ref([]);
     const fills = ref([]);
+    const quarantine = ref([]);
     const fundingSnapshots = ref([]);
     const fundingLedgers = ref([]);
     const marks = ref([]);
@@ -55,6 +56,7 @@ createApp({
         BasisAPI.sleeves().then((d) => (sleeves.value = d)),
         BasisAPI.tickets().then((d) => (tickets.value = d)),
         BasisAPI.fills().then((d) => (fills.value = d)),
+        BasisAPI.quarantine().then((d) => (quarantine.value = d)),
         BasisAPI.fundingSnapshots().then((d) => (fundingSnapshots.value = d)),
         BasisAPI.fundingLedgers().then((d) => (fundingLedgers.value = d)),
         BasisAPI.marks().then((d) => (marks.value = d)),
@@ -103,7 +105,7 @@ createApp({
     });
 
     return {
-      user, page, loginForm, loginErr, title, summary, instruments, sleeves, tickets, fills,
+      user, page, loginForm, loginErr, title, summary, instruments, sleeves, tickets, fills, quarantine,
       fundingSnapshots, fundingLedgers, marks, mtm, marginStates, liqs, batches,
       riskLimits, riskRequests, wallets, walletTxs, events, stubs, health,
       refresh, doLogin, doLogout,
@@ -156,7 +158,7 @@ createApp({
       <InstrumentsView v-else-if="page==='instruments'" :rows="instruments" />
       <SleevesView v-else-if="page==='sleeves'" :rows="sleeves" @refresh="refresh" />
       <TicketsView v-else-if="page==='tickets'" :rows="tickets" :instruments="instruments" :sleeves="sleeves" @refresh="refresh" />
-      <FillsView v-else-if="page==='fills'" :rows="fills" />
+      <FillsView v-else-if="page==='fills'" :rows="fills" :quarantine="quarantine" />
       <FundingView v-else-if="page==='funding'" :snapshots="fundingSnapshots" :ledgers="fundingLedgers" :instruments="instruments" @refresh="refresh" />
       <MarksView v-else-if="page==='marks'" :rows="marks" :mtm="mtm" :instruments="instruments" @refresh="refresh" />
       <MarginView v-else-if="page==='margin'" :states="marginStates" :liqs="liqs" :sleeves="sleeves" @refresh="refresh" />

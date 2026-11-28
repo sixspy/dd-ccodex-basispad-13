@@ -4,6 +4,7 @@ window.SleevesView = {
   template: `
   <div class="panel">
     <h3>策略纸面簿</h3>
+    <p class="meta">限价越价拒成后，策略簿既不吞价差、也不记任何正式成交；越价请求在争用互斥之前就被拒，不会挡住同簿其它价内撮合。</p>
     <table>
       <thead><tr><th>编码</th><th>名称</th><th>负责人</th><th>权益</th><th>敞口上限</th><th>状态</th></tr></thead>
       <tbody>
